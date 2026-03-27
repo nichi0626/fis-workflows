@@ -1,0 +1,67 @@
+name: Build Docker Container and publish to Artifactory
+on:
+  workflow_call:
+  
+   #permissions:
+      #contents: read
+      #issues: read
+      #checks: write
+      #pull-requests: write
+
+    inputs:
+      image-version: 
+        required: false
+        type: string
+      image-tag:
+        required: false
+        type: string
+        default: 'latest'
+      artifactory-docker-registry:
+        required: true
+        type: string 
+      image-name:
+        required: true
+        type: string
+      dockerfile-path:
+        required: true
+        type: string
+      docker-file-base-image:
+         required: true
+         type: string
+    
+jobs:
+  build:
+    #if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest-64-256
+    steps:
+    - name: Checkout Source
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Log in to JFrog Artifactory
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ inputs.artifactory-docker-registry }}
+        username: ${{ secrets.ARTIFACTORY_USER }}
+        password: ${{ secrets.ARTIFACTORY_PASSWORD }}    
+
+    - name: Prepare Dockerfile
+      run: |
+       mkdir -p ./output
+       cp -r ${{ inputs.dockerfile-path }}/${{ inputs.docker-file-base-image }} ./output/
+       mkdir -p ./app
+       cp -r ${{ inputs.dockerfile-path }}/* ./app/
+
+    - name: Build Docker image
+      run: |
+       pwd
+       docker build \
+       ${{ inputs.image-version && format('--build-arg IMAGE_VERSION={0}', inputs.image-version) || '' }} \
+       -t ${{ inputs.artifactory-docker-registry }}/${{ inputs.image-name }}:${{ inputs.image-tag }} -f ./output/${{ inputs.docker-file-base-image }}  ./app
+
+#docker build -t ${{ inputs.artifactory-docker-registry }}/${{ inputs.image-name }}:${{ env.IMAGE_VERSION }} -f ./output/${{ inputs.docker-file-base-image }} ./app
+
+    - name: Push Docker image
+      run: | 
+        docker push ${{ inputs.artifactory-docker-registry }}/${{ inputs.image-name }}:${{ inputs.image-tag }}

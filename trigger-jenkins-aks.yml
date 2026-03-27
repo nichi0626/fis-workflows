@@ -1,0 +1,218 @@
+name: Trigger Jenkins AKS Deployment
+on:
+  workflow_call:
+
+    inputs:         
+      JobName:
+         #=pcs-deploy-aks-availability-health-check
+        required: false
+        type: string
+      ImageName:
+         #=$(ImageName)
+        required: false
+        type: string
+      DeployEnv_Name:
+         #=$(DeployEnv_Name)
+        required: false
+        type: string    
+      env_test:
+         #=$(env_test)
+        required: false
+        type: string
+      use_manifestfile:
+         #=$(use_manifestfile)
+        required: false
+        type: string
+      manifestfile_path:
+         #=$(manifestfile_path)
+        required: false
+        type: string
+      manifest:
+         #=$(manifest)
+        required: false
+        type: string
+      image_source:
+         #=$(ArtifactoryRepository)/$(ImageName):$(DockerImageVersion)
+        required: false
+        type: string
+      Email:
+         #=$(Email)
+        required: false
+        type: string
+      Major:
+         #=$(Major)
+        required: false
+        type: string
+      Minor:
+         #=$(Minor)
+        required: false
+        type: string
+      Patch:
+         #=$(Build) 
+        required: false
+        type: string
+      BuildDate:
+         #=$(BuildDate)
+        required: false
+        type: string
+      ArtifactoryServer:
+         #=$(ArtifactoryServer)
+        required: false
+        type: string      
+      ArtifactoryRepo:
+         #=$(ArtifactoryRepository)       
+        type: string
+        required: false
+      ContainerBranchSpecifier:
+         #=$(BranchSpecifier)
+        required: false
+        type: string      
+      EnvironmentRegion:
+         #=$(EnvironmentRegion)         
+        required: false
+        type: string  
+
+#DeployEnv_Name=$(DeployEnv_Name)
+#env_test=$(env_test)
+#use_manifestfile=$(use_manifestfile)
+#image_source=$(ArtifactoryRepository)/$(ImageName):$(DockerImageVersion)
+#Email=$(Email)
+#Major=$(Major)
+#Minor=$(Minor)
+#Patch=$(Build)
+#ArtifactoryServer=$(ArtifactoryServer)
+#ArtifactoryRepo=$(ArtifactoryRepository)
+#ContainerBranchSpecifier=$(BranchSpecifier)
+#EnvironmentRegion=$(EnvironmentRegion)
+
+#env:
+#  Authentication_ClientId: ${{ inputs.authentication-clientid }}
+#  RabbitMQ_UsernameCredentialId: ${{ inputs.RabbitMQ_UsernameCredentialId }}
+#  certthumbprint: ${{ inputs.certthumbprint }}
+#  certserialnumber: ${{ inputs.certserialnumber }}
+
+jobs:
+  trigger-jenkins:
+    runs-on: ubuntu-latest-64-256
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch image_version.txt from build-artifacts branch
+        shell: pwsh
+        run: |
+          git fetch origin build-artifacts:build-artifacts
+          git checkout build-artifacts -- image_version.txt
+      - name: Set IMAGE_VERSION env var
+        id: set_image_version
+        shell: pwsh
+        run: |
+          [version]$version = Get-Content image_version.txt
+          echo "IMAGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          [int]$Major = $version.Major 
+          [int]$Minor = $version.Minor
+          [int]$Build = $version.Build
+          Write-Host "Build Number: $version"
+          Write-Host "- Major: $Major"
+          Write-Host "- Minor: $Minor"
+          Write-Host "- Build: $Build"
+  
+          echo "MAJOR=$MAJOR" | Out-File -FilePath $env:GITHUB_ENV -Append
+          echo "MINOR=$MINOR" | Out-File -FilePath $env:GITHUB_ENV -Append
+          
+
+      - name: Set Image Version Source
+        id: image_version_output
+        run: |
+          echo "::set-output name=image_version::${{ env.IMAGE_VERSION }}"
+          echo "Image Version: ${{ env.IMAGE_VERSION }}"
+          echo "Image Sourcexx: ${{ inputs.ArtifactoryRepo }}/${{ inputs.ImageName }}:${{ env.IMAGE_VERSION }}"
+         
+          echo "IMAGE_SOURCE= ${{ inputs.ArtifactoryRepo }}/${{ inputs.ImageName }}:${{ env.IMAGE_VERSION }}"
+          
+      - name: Trigger Jenkins Job with crumb
+        shell: bash
+        env:
+          JENKINS_USER: ${{ secrets.JENKINS_SVC_USERNAME }}
+          JENKINS_JOB_TOKEN: ${{ secrets.JENKINS_SVC_TOKEN }}
+          IMAGE_SOURCE: "${{ inputs.ArtifactoryRepo }}/${{ inputs.ImageName }}:${{ env.IMAGE_VERSION }}"
+        run: |
+          jenkinsRoot="https://jenkins.fis.dev/cap/"
+          remoteJenkins="https://jenkins.fis.dev/cap/job/PCS/"
+          jobName="${{ inputs.JobName }}"
+          authToken="${JENKINS_JOB_TOKEN}"
+          pair="${JENKINS_USER}:${authToken}"
+          base64Auth=$(echo -n "$pair" | base64)
+          crumbResponse=$(curl -s -u "$JENKINS_USER:$authToken" "${jenkinsRoot}crumbIssuer/api/json")
+          crumb=$(echo "$crumbResponse" | jq -r '.crumb')
+          triggerUrl="${remoteJenkins}job/${jobName}/buildWithParameters?token=$authToken"\
+          "&DeployEnv_Name=${{ inputs.DeployEnv_Name }}"\
+          "&env_test=${{ inputs.env_test }}"\
+          "&use_manifestfile=${{ inputs.use_manifestfile }}"\
+          "&image_source=${IMAGE_SOURCE}"\
+          "&Email=${{ inputs.Email }}"\
+          "&Major=${MAJOR}"\
+          "&Minor=${MINOR}"\
+          "&Patch=${BUILD}"\
+          "&BuildDate=${{ inputs.BuildDate }}"\
+          "&ArtifactoryServer=${{ inputs.ArtifactoryServer }}"\
+          "&ArtifactoryRepo=${{ inputs.ArtifactoryRepo }}"\
+          "&ContainerBranchSpecifier=${{ inputs.ContainerBranchSpecifier }}"\
+          "&EnvironmentRegion=${{ inputs.EnvironmentRegion }}"             
+          maskedTriggerUrl=$(echo "$triggerUrl" | sed "s/$authToken/***/g")
+          echo "Trigger URL: $maskedTriggerUrl"
+          curl -X POST "$triggerUrl" \
+            -H "Jenkins-Crumb: $crumb" \
+            -H "Authorization: Basic $base64Auth"
+
+      - name: Monitor Jenkins Build Status
+        shell: bash
+        env:
+                JENKINS_USER: ${{ secrets.JENKINS_SVC_USERNAME }}
+                JENKINS_JOB_TOKEN: ${{ secrets.JENKINS_SVC_TOKEN }}
+                
+        run: |
+          jenkinsRoot="https://jenkins.fis.dev/cap/"
+          remoteJenkins="https://jenkins.fis.dev/cap/job/PCS/"
+          jobName="${{ inputs.JobName }}"
+          authToken="${JENKINS_JOB_TOKEN}"
+          pair="${JENKINS_USER}:${authToken}"
+          base64Auth=$(echo -n "$pair" | base64)
+          crumbResponse=$(curl -s -u "$JENKINS_USER:$authToken" "${jenkinsRoot}crumbIssuer/api/json")
+          crumb=$(echo "$crumbResponse" | jq -r '.crumb')
+          BUILD_URL="${remoteJenkins}job/${jobName}/lastBuild/api/json"
+          
+          echo "Jenkins Build URL: $BUILD_URL"
+
+          echo "🔍 Waiting for Jenkins build to start..."
+          sleep 10
+          while true; do           
+            response=$(curl -s -u "$JENKINS_USER:$authToken" "${BUILD_URL}")
+            STATUS=$(echo "$response" | jq -r '.result')
+            echo "Current Jenkins Build Status: $STATUS"
+                      
+            if [ "$STATUS" = "null" ]; then
+              echo "⏳ Jenkins build is still in progress..."
+              sleep 10
+            elif [ "$STATUS" = "SUCCESS" ]; then
+              echo "✅ Jenkins Build Successful!"
+              exit 0
+            
+            elif [ "$STATUS" = "FAILURE" ]; then
+              echo "❌ Jenkins Build Failed!"
+              exit 1
+            elif [ "$STATUS" = "ABORTED" ]; then
+              echo "⚠️ Jenkins Build Aborted!"
+              echo "⚠️ Unexpected status: $STATUS"
+              exit 1
+            else
+              echo "⚠️ Unexpected status: $STATUS"  
+              exit 1
+            fi
+
+          done
+
+
+                 
+          

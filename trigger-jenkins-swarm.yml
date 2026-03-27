@@ -1,0 +1,338 @@
+name: Trigger Jenkins Swarm Job
+on:
+  workflow_call:
+
+    inputs:         
+      authentication-clientid:
+         #=$(Authentication_ClientId)
+        required: false
+        type: string    
+      RabbitMQ_UsernameCredentialId:
+         #=$(RabbitMQ_UsernameCredentialId)
+        required: false
+        type: string
+      certthumbprint:
+         #=$(certthumbprint)
+        required: false
+        type: string
+      certserialnumber:
+        #=$(certserialnumber)
+        required: false
+        type: string
+      DnsEndpointIdentity:
+        #=$(DnsEndpointIdentity)
+        required: false
+        type: string
+      DecryptionKey:
+        #=$(DecryptionKey)
+        required: false
+        type: string
+      ValidationKey:
+        #=$(ValidationKey)
+        required: false
+        type: string
+      LinuxAgentLabel:
+        #=$(LinuxAgentLabel)
+        required: false
+        type: string
+      AgentLabel:
+        #=$(AgentLabel)
+        required: false
+        type: string
+      Environment:
+        #=$(Environment)
+        required: false
+        type: string
+      BranchSpecifier:
+        #=$(BranchSpecifier)
+        required: false
+        type: string
+      DockerArtifactoryRepo:
+        #=$(ArtifactoryRepository)
+        required: false
+        type: string
+      ManifestLocalFolder:
+        #=$(ManifestLocalFolder)
+        required: false
+        type: string
+      ENGHealthcheck:
+        #=$(ENGHealthcheck)
+        required: false
+        type: string
+      ENGWebService:
+        #=$(ENGWebService)
+        required: false
+        type: string
+      RSExport:
+        #=$(RSExport)
+        required: false
+        type: string
+      Redis:
+        #=$(Redis)
+        required: false
+        type: string
+      RabbitMQHaproxy:
+        #=$(RabbitMQHaproxy)
+        required: false
+        type: string
+      AccountingAPI:
+        #=$(AccountingAPI)
+        required: false
+        type: string
+      ARProxy:
+        #=$(ARProxy)
+        required: false
+        type: string
+      BFFService:
+        #=$(BFFService)
+        required: false
+        type: string
+      CRMRestApi:
+        #=$(CRMRestApi)
+        required: false
+        type: string
+      DIUAntivirus:
+        #=$(DIUAntivirus)
+        required: false
+        type: string
+      DIURestApi:
+        #=$(DIURestApi)
+        required: false
+        type: string
+      ENGScheduler:
+        #=$(ENGScheduler)
+        required: false
+        type: string
+      ENGSignalR:
+        #=$(ENGSignalR)
+        required: false
+        type: string
+      FPMService:
+        #=$(FPMService)
+        required: false
+        type: string
+      RSDelivery:
+        #=$(RSDelivery)
+        required: false
+        type: string
+      RSDeliveryAPI:
+        #=$(RSDeliveryAPI)
+        required: false
+        type: string
+      RSImport:
+        #=$(RSImport)
+        required: false
+        type: string
+      RSWebService:
+        #=$(RSWebService)
+        required: false
+        type: string
+      RWAsyncExecution:
+        #=$(RWAsyncExecution)
+        required: false
+        type: string
+      RWAsyncExecutionExport:
+        #=$(RWAsyncExecutionExport)
+        required: false
+        type: string      
+      RWExcelAddIn:
+        #=$(RWExcelAddIn)
+        required: false
+        type: string
+      RWExportHost:
+        #=$(RWExportHost)
+        required: false
+        type: string
+      RWImportHost:
+        #=$(RWImportHost)
+        required: false
+        type: string
+      RWWebApi:
+        #=$(RWWebApi)
+        required: false
+        type: string
+      TenantInformationWebApi:
+        #=$(TenantInformationWebApi)
+        required: false
+        type: string
+#env:
+#  Authentication_ClientId: ${{ inputs.authentication-clientid }}
+#  RabbitMQ_UsernameCredentialId: ${{ inputs.RabbitMQ_UsernameCredentialId }}
+#  certthumbprint: ${{ inputs.certthumbprint }}
+#  certserialnumber: ${{ inputs.certserialnumber }}
+
+jobs:
+  trigger-jenkins:
+    runs-on: windows-latest-8-32
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch image_version.txt from build-artifacts branch
+        shell: pwsh
+        run: |
+          git fetch origin build-artifacts:build-artifacts
+          git checkout build-artifacts -- image_version.txt
+      - name: Set IMAGE_VERSION env var
+        id: set_image_version
+        shell: pwsh
+        run: |
+          [version]$version = Get-Content image_version.txt
+          echo "IMAGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          [int]$Major = $version.Major 
+          [int]$Minor = $version.Minor
+          [int]$Build = $version.Build
+          Write-Host "Previous Build Number: $version"
+          Write-Host "- Major: $Major"
+          Write-Host "- Minor: $Minor"
+          Write-Host "- Build: $Build"
+          MAJOR=$Major
+          MINOR=$Minor
+          BUILD=$Build
+          echo "MAJOR=$MAJOR" | Out-File -FilePath $env:GITHUB_ENV -Append
+          echo "MINOR=$MINOR" | Out-File -FilePath $env:GITHUB_ENV -Append
+          echo "BUILD=$BUILD" | Out-File -FilePath $env:GITHUB_ENV -Append
+          
+      - name: Trigger Jenkins Job with crumb
+        if: github.ref_name == 'main'
+        shell: pwsh
+        
+        env:
+          JENKINS_USER: ${{ secrets.JENKINSVM_SVC_USERNAME }}
+          JENKINS_JOB_TOKEN: ${{ secrets.JENKINSVM_SVC_TOKEN }}
+        
+        run: |
+          $jenkinsRoot = 'http://10.7.200.188:8080/'
+          $remoteJenkins = 'http://10.7.200.188:8080/'
+          $jobName = 'zDeploymentPCS_Master_Swarm'
+          $authToken = $env:JENKINS_JOB_TOKEN
+          $pair = "$($env:JENKINS_USER):$authToken"
+          $base64Auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
+          $headers = @{ Authorization = "Basic $base64Auth" }
+          $crumbResponse = Invoke-RestMethod -Uri "${jenkinsRoot}crumbIssuer/api/json" -Headers $headers
+          $crumb = $crumbResponse.crumb
+          $triggerUrl = "${remoteJenkins}job/${jobName}/buildWithParameters?token=$authToken" +
+                        "&Authentication_ClientId=${{ inputs.authentication-clientid }}" +
+                        "&RabbitMQ_UsernameCredentialId=${{ inputs.RabbitMQ_UsernameCredentialId }}" +
+                        "&certthumbprint=${{ inputs.certthumbprint }}" +
+                        "&certserialnumber=${{ inputs.certserialnumber }}" +
+                        "&DnsEndpointIdentity=${{ inputs.DnsEndpointIdentity }}" +
+                        "&DecryptionKey=${{ inputs.DecryptionKey }}" +
+                        "&ValidationKey=${{ inputs.ValidationKey }}" +
+                        "&LinuxAgentLabel=${{ inputs.LinuxAgentLabel }}" +
+                        "&AgentLabel=${{ inputs.AgentLabel }}" +
+                        "&Environment=${{ inputs.Environment }}" +
+                        "&Major=$MAJOR" +
+                        "&Minor=$MINOR" +   
+                        "&Build=$BUILD" +
+                        "&BranchSpecifier=${{ inputs.BranchSpecifier }}" +
+                        "&DockerArtifactoryRepo=${{ inputs.DockerArtifactoryRepo }}" +
+                        "&ManifestLocalFolder=${{ inputs.ManifestLocalFolder }}" +
+                        "&ENGHealthcheck=${{ inputs.ENGHealthcheck }}" +
+                        "&ENGWebService=${{ inputs.ENGWebService }}" +
+                        "&RSExport=${{ inputs.RSExport }}" +
+                        "&Redis=${{ inputs.Redis }}" +
+                        "&RabbitMQHaproxy=${{ inputs.RabbitMQHaproxy }}" +
+                        "&AccountingAPI=${{ inputs.AccountingAPI }}" +
+                        "&ARProxy=${{ inputs.ARProxy }}" +
+                        "&BFFService=${{ inputs.BFFService }}" +
+                        "&CRMRestApi=${{ inputs.CRMRestApi }}" +
+                        "&DIUAntivirus=${{ inputs.DIUAntivirus }}" +
+                        "&DIURestApi=${{ inputs.DIURestApi }}" +
+                        "&ENGScheduler=${{ inputs.ENGScheduler }}" +
+                        "&ENGSignalR=${{ inputs.ENGSignalR }}" +
+                        "&FPMService=${{ inputs.FPMService }}" +
+                        "&RSDelivery=${{ inputs.RSDelivery }}" +
+                        "&RSDeliveryAPI=${{ inputs.RSDeliveryAPI }}" +
+                        "&RSImport=${{ inputs.RSImport }}" +
+                        "&RSWebService=${{ inputs.RSWebService }}" +
+                        "&RWAsyncExecution=${{ inputs.RWAsyncExecution }}" +
+                        "&RWAsyncExecutionExport=${{ inputs.RWAsyncExecutionExport }}" +
+                        "&RWExcelAddIn=${{ inputs.RWExcelAddIn }}" +
+                        "&RWExportHost=${{ inputs.RWExportHost }}" +
+                        "&RWImportHost=${{ inputs.RWImportHost }}" +
+                        "&RWWebApi=${{ inputs.RWWebApi }}" +
+                        "&TenantInformationWebApi=${{ inputs.TenantInformationWebApi }}"
+          $maskedTriggerUrl = $triggerUrl -replace $authToken, '***'
+          Write-Host "Trigger URL: $maskedTriggerUrl"
+          curl -X POST "$triggerUrl" -H "Jenkins-Crumb: $crumb" -H "Authorization: Basic $base64Auth"
+          
+  #Invoke-RestMethod -Uri $triggerUrl -Headers @{ "Jenkins-Crumb" = $crumb; Authorization = "Basic $base64Auth" } -Method Post
+      # - name: Monitor Jenkins Build Status
+      #   env:
+      #             #JENKINS_URL: ${{ secrets.JENKINS_URL }}
+      #             #JENKINS_USER: ${{ secrets.JENKINS_USER }}
+      #             #JENKINS_API_TOKEN: ${{ secrets.JENKINS_API_TOKEN }}
+      #             #JENKINS_JOB_NAME: ${{ secrets.JENKINS_JOB_NAME }}
+      #             JENKINS_USER: ${{ secrets.JENKINSVM_SVC_USERNAME }}
+      #             JENKINS_JOB_TOKEN: ${{ secrets.JENKINSVM_SVC_TOKEN }}
+      #   run: |
+      #             echo "🔍 Waiting for Jenkins build to start..."
+      #             sleep 10  # Wait before checking status
+
+      #             BUILD_URL="${remoteJenkins}job/${jobName}/lastBuild/api/json"
+      #             while ((STATUS = Invoke-RestMethod -Uri $BUILD_URL -Headers @{ Authorization = "Basic $base64Auth" }).building) {
+      #               echo "⏳ Jenkins build is still in progress..."
+      #               Start-Sleep -Seconds 10
+      #               if ($STATUS -eq $null) {
+      #                 echo "⚠️ Unable to retrieve build status."
+      #                 exit 1  
+      #               elif ( $STATUS -eq "SUCCESS")
+      #                 echo "✅ Jenkins Build Successful!"
+      #                 exit 0
+      #               elif ( $STATUS -eq "FAILURE" )
+      #                 echo "❌ Jenkins Build Failed!"
+      #                 exit 1
+      #               elif ( $STATUS -eq "null" )
+      #                 echo "⏳ Jenkins build still running..."
+      #                 sleep 10
+      #               else
+      #                 echo "⚠️ Unexpected status: $STATUS"
+      #                 exit 1
+      #               fi
+      #             } 
+                    
+      #             echo "✅ Jenkins Build Successful!"
+      #             exit 0    
+      #             } 
+
+
+# Authentication_ClientId=${{ inputs.authentication-clientid }}
+# RabbitMQ_UsernameCredentialId=${{ inputs.rabbitmq-username }}
+# certthumbprint=${{ inputs.certthumbprint }}
+# certserialnumber=${{ inputs.certserialnumber }}
+# DnsEndpointIdentity=${{ inputs.dns-endpoint-identity }}
+# DecryptionKey=${{ inputs.decryption-key }}
+# ValidationKey=${{ inputs.validation-key }}
+# LinuxAgentLabel=${{ inputs.linux-agent-label }}
+# AgentLabel=${{ inputs.agent-label }}
+# Environment=${{ inputs.environment }}
+# BranchSpecifier=${{ inputs.branch-specifier }}
+# DockerArtifactoryRepo=${{ inputs.artifactory-repo }}
+# ManifestLocalFolder=${{ inputs.manifest-local-folder }}
+# ENGHealthcheck=${{ inputs.eng-healthcheck }}
+# ENGWebService=${{ inputs.eng-webservice }}
+# RSExport=${{ inputs.rs-export }}
+# Redis=${{ inputs.redis }}
+# RabbitMQHaproxy=${{ inputs.rabbitmq-haproxy }}
+# AccountingAPI=${{ inputs.accounting-api }}
+# ARProxy=${{ inputs.ar-proxy }}
+# BFFService=${{ inputs.bff-service }}
+# CRMRestApi=${{ inputs.crm-rest-api }}
+# DIUAntivirus=${{ inputs.diu-antivirus }}
+# DIURestApi=${{ inputs.diu-rest-api }}
+# ENGScheduler=${{ inputs.eng-scheduler }}
+# ENGSignalR=${{ inputs.eng-signalr }}
+# FPMService=${{ inputs.fpm-service }}
+# RSDelivery=${{ inputs.rs-delivery }}
+# RSDeliveryAPI=${{ inputs.rs-delivery-api }}
+# RSImport=${{ inputs.rs-import }}
+# RSWebService=${{ inputs.rs-webservice }}
+# RWAsyncExecution=${{ inputs.rw-async-execution }}
+# RWAsyncExecutionExport=${{ inputs.rw-async-execution-export }}
+# RWExcelAddIn=${{ inputs.rw-excel-add-in }}
+# RWExportHost=${{ inputs.rw-export-host }}
+# RWImportHost=${{ inputs.rw-import-host }}
+# RWWebApi=${{ inputs.rw-web-api }}
+# TenantInformationWebApi=${{ inputs.tenant-information-web-api }}

@@ -1,0 +1,71 @@
+
+name: Restore and Build Nuget
+on:
+  workflow_call:
+    inputs:
+      config-path:
+        required: true
+        type: string
+  pull_request:
+    branches: [ "master" ]
+permissions:
+  contents: read
+  issues: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  build:
+    runs-on: windows-latest-8-32
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  
+
+    - name: Setup MSBuild
+      uses: microsoft/setup-msbuild@v1
+    
+    - name: Cache NuGet packages 
+      uses: actions/cache@v3 
+      with: 
+        path: |
+           C:\Users\runneradmin\.nuget\packages
+           C:\Programs Files\dotnet\library-packs
+        key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}-${{ hashFiles('**/*.sln') }} 
+        restore-keys: | 
+          ${{ runner.os }}-nuget-
+     
+    - name: Update NuGet source
+      run: nuget sources update -Name Artifactory -UserName ${{ secrets.ARTIFACTORY_USER }} -Password ${{ secrets.ARTIFACTORY_PASSWORD }} -ConfigFile ${{ github.workspace }}/nuget.config
+    
+    - name: Nuget Restore
+      run: nuget restore FIS.Investran.Suite.WebAuthentication.sln -ConfigFile ${{ github.workspace }}/nuget.config
+    
+    - name: Build solution
+      run: msbuild ${{ secrets.SOLUTION_FILE}} /p:Configuration=Release
+    
+    - name: List files in Nuget folder
+      run: |
+              echo "Files in Nuget folder:"
+              dir Nuget\
+    - name: Check if files in Nuget folder have changed
+      shell: pwsh
+      run: |
+              $COMMIT_SHA = "${{ github.sha }}"
+              Write-Output "Checking changes for commit: $COMMIT_SHA"
+              
+              Write-Output "Git configuration:"
+              git config --list
+              
+              Write-Output "Current branch:"
+              git branch --show-current
+              
+              $UPDATED_FILES = git diff-tree --no-commit-id --name-only -r $COMMIT_SHA -- Nuget/
+              
+              if ([string]::IsNullOrWhiteSpace($UPDATED_FILES)) {
+                Write-Output "No changes detected in the Nuget folder."
+              } else {
+                Write-Output "Files changed in the Nuget folder:"
+                Write-Output $UPDATED_FILES
+              }
+      

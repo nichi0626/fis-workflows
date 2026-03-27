@@ -1,0 +1,231 @@
+name: Build Docker Container and publish to Artifactory
+on:
+  workflow_call:
+
+    inputs:
+      image-version: 
+        required: false
+        type: string
+      artifactory-docker-registry:
+        required: true
+        type: string 
+      image-name:
+        required: true
+        type: string
+      dockerfile-path:
+        required: true
+        type: string
+      docker-file-base-image:
+         required: true
+         type: string
+      trigger_jenkins:
+         required: false
+         type: boolean
+         default: false
+      authentication-clientid:
+         required: false
+         type: string
+env:
+  IMAGE_NAME: ${{ inputs.image-name }}
+  ARTIFACTORY_DOCKER_REGISTRY: ${{ inputs.artifactory-docker-registry }}
+  DOCKERFILE_PATH: ${{ inputs.dockerfile-path }}
+  DOCKER_FILE_BASE_IMAGE: ${{ inputs.docker-file-base-image }}
+  IMAGE_VERSION: ${{ inputs.image-version }}
+  #REDHAT_UBI_VERSION: ${{ inputs.redhat-ubi-version }}
+  ARTIFACTORY_BASE_URL: https://artifactory.fis.dev/artifactory/investran-docker-snapshot-local
+    
+jobs:
+  build:
+    #if: github.event.pull_request.merged == true
+    runs-on:  ubuntu-latest-64-256
+    steps:
+    - name: Checkout Source
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Log in to JFrog Artifactory
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.ARTIFACTORY_DOCKER_REGISTRY }}
+        username: ${{ secrets.ARTIFACTORY_USER }}
+        password: ${{ secrets.ARTIFACTORY_PASSWORD }}    
+    - name: Fetch image_version.txt from build-artifacts branch
+      shell: bash
+      run: |
+          git fetch origin build-artifacts:build-artifacts
+          git checkout build-artifacts -- image_version.txt
+    - name: Set IMAGE_VERSION env var
+      id: set_image_version
+      shell: pwsh
+      run: |
+          [version]$version = Get-Content image_version.txt
+          echo "IMAGE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          [int]$Major = $version.Major 
+          [int]$Minor = $version.Minor
+          [int]$Build = $version.Build
+          Write-Host "Previous Build Number: $version"
+          Write-Host "- Major: $Major"
+          Write-Host "- Minor: $Minor"
+          Write-Host "- Build: $Build"
+          $Build = $version.Build + 1
+          $newVersion = "{0}.{1}.{2}" -f $Major, $Minor, $Build
+          Write-Host "New Build Number: $newVersion"
+          echo "IMAGE_VERSION=$newVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+    
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v1
+      with:
+          dotnet-version: '10.0.x'
+    - name: Cache .NET packages
+      uses: actions/cache@v3
+      with:
+          path: |
+            C:\Users\runneradmin\.nuget\packages
+            C:\Programs Files\dotnet\library-packs
+          key: ${{ runner.os }}-dotnet-${{ hashFiles('**/*.csproj') }}-${{ hashFiles('**/*.sln') }}
+          restore-keys: |
+            ${{ runner.os }}-dotnet-
+    # Update .NET source
+    - name: Update .NET source
+      run: dotnet nuget update source Artifactory --username ${{ secrets.ARTIFACTORY_USER }} --password ${{ secrets.ARTIFACTORY_PASSWORD }} --configfile ${{ github.workspace }}/nuget.config --store-password-in-clear-text
+      #run: nuget sources update -Name Artifactory -UserName ${{ secrets.ARTIFACTORY_USER }} -Password ${{ secrets.ARTIFACTORY_PASSWORD }} -ConfigFile ${{ github.workspace }}/nuget.config
+    
+  # Build the project
+      #- name: Build
+      #run: dotnet build --no-restore
+    - name: .NET Restore
+      run: dotnet restore ${{ secrets.SOLUTION_FILE}} --configfile ${{ github.workspace }}/nuget.config
+      
+    - name: Build solution
+      run:  dotnet build ${{ secrets.BUILD_FILE}} --configuration Release -o ./app    
+    - name: Discard changes to nuget.config
+      run: |
+        git checkout -- nuget.config
+    - name: Set variables
+      run: |
+        echo "IMAGE_NAME=${{ inputs.image-name }}" >> $GITHUB_ENV
+        echo "IMAGE_VERSION=${{ env.IMAGE_VERSION }}" >> $GITHUB_ENV
+    - name: Prepare Dockerfile
+      run: |
+       mkdir -p ./output
+       cp -r ${{ inputs.dockerfile-path }}/${{ inputs.docker-file-base-image }} ./output/
+       dir ./output/*
+       dir ./app/*
+    - name: Build Docker image
+      run: |
+       docker build -t ${{ inputs.artifactory-docker-registry }}/${{ inputs.image-name }}:${{ env.IMAGE_VERSION }} -f ./output/${{ inputs.docker-file-base-image }} ./app
+    - name: Push Docker image
+      run: | 
+        docker push ${{ inputs.artifactory-docker-registry }}/${{ inputs.image-name }}:${{ env.IMAGE_VERSION }}
+
+    - name: Save image info
+      run: |
+          echo "IMAGE_NAME=${{ inputs.image-name }}"
+          echo "IMAGE_VERSION=${{ env.IMAGE_VERSION }}"
+          echo "ARTIFACTORY_DOCKER_REGISTRY=${{ inputs.artifactory-docker-registry }}"
+          echo "${{ inputs.image-name }}=${{ inputs.artifactory-docker-registry }}/${{ inputs.image-name }}:${{ env.IMAGE_VERSION }}" >> ./output/image_info.txt
+    - name: Upload image info as artifact
+      shell: pwsh
+      run: |
+          curl -u "${{ secrets.ARTIFACTORY_USER }}:${{ secrets.ARTIFACTORY_PASSWORD }}" -T ./output/image_info.txt "${{ env.ARTIFACTORY_BASE_URL }}/${{ env.IMAGE_NAME }}/image_info.txt"
+
+    - name: Trigger Jenkins Job Update Image Properties
+      shell: bash
+      env:
+          JENKINS_USER: ${{ secrets.JENKINS_SVC_USERNAME }}
+          JENKINS_JOB_TOKEN: ${{ secrets.JENKINS_SVC_TOKEN }}
+      run: |
+          jenkinsRoot="https://jenkins.fis.dev/cap/"
+          remoteJenkins="https://jenkins.fis.dev/cap/job/PCS/job/PCS_Trunk-Jobs/"
+          jobName="UpdateImageProperties"
+          authToken="${JENKINS_JOB_TOKEN}"
+          pair="${JENKINS_USER}:${authToken}"
+          base64Auth=$(echo -n "$pair" | base64)
+          crumbResponse=$(curl -s -u "$JENKINS_USER:$authToken" "${jenkinsRoot}crumbIssuer/api/json")
+          crumb=$(echo "$crumbResponse" | jq -r '.crumb')
+          triggerUrl="${remoteJenkins}job/${jobName}/buildWithParameters?token=$authToken"\
+          "&AgentLabel=pcs-dev-azure-win"\
+          "&JenkinsServer=vwmazinvjenk01.fisdev.local"\
+          "&BranchFolder="\
+          "&Branch=Trunk"\
+          "&ImageName=${{ env.IMAGE_NAME }}"\
+          "&ArtifactoryRepository=${{ env.ARTIFACTORY_DOCKER_REGISTRY }}"\
+          "&DOCKERIMAGEVERSION=${{ env.IMAGE_VERSION }}"
+          maskedTriggerUrl=$(echo "$triggerUrl" | sed "s/$authToken/***/g")
+          echo "Trigger URL: $maskedTriggerUrl"
+          curl -X POST "$triggerUrl" \
+            -H "Jenkins-Crumb: $crumb" \
+            -H "Authorization: Basic $base64Auth"
+            
+    - name: Import GPG key
+      shell: bash
+      env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+      run: |
+          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+          echo "pinentry-mode loopback" >> ~/.gnupg/gpg.conf
+          export GPG_TTY=$(tty)
+          gpg --batch --yes --passphrase "$GPG_PASSPHRASE" --sign 
+          git config --global user.signingkey "$GPG_KEY_ID"
+          git config --global commit.gpgsign true
+          git config --global gpg.program gpg
+          git config --global user.name "Juneichi-Arakawa_fisglbl"
+          git config --global user.email "Juneichi.Arakawa@fisglobal.com"
+
+    - name: Save IMAGE_VERSION to image_version.txt
+      shell: pwsh
+      run: |
+          Set-Content -Path image_version.txt -Value "${{ env.IMAGE_VERSION }}"
+          [version]$version = Get-Content image_version.txt
+
+          [int]$Major = $version.Major 
+          [int]$Minor = $version.Minor
+          [int]$Build = $version.Build
+          Write-Host "Build Number: $version"
+          Write-Host "- Major: $Major"
+          Write-Host "- Minor: $Minor"
+          Write-Host "- Build: $Build"
+          
+    - name: Commit and push image_version.txt to build-artifacts branch
+      shell: bash
+      env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+      run: |
+          cp image_version.txt /tmp/image_version.txt
+          git fetch origin 
+          if git show-ref --quiet refs/remotes/origin/build-artifacts; then
+            git checkout build-artifacts 
+            git reset --hard origin/build-artifacts
+            echo "Checked out existing build-artifacts branch"
+          else
+            git checkout --orphan build-artifacts 
+            git rm -rf .
+            echo "Created new build-artifacts branch"
+          fi
+          mv /tmp/image_version.txt image_version.txt
+          git add -f image_version.txt
+          git commit -m "Update image version" || echo "No changes to commit"
+          git config --global user.name "Juneichi-Arakawa_fisglbl"
+          git push "https://${{ secrets.GH_PAT }}@github.com/${{ github.repository }}.git" build-artifacts
+
+  jenkins: 
+    if: ${{ inputs.trigger_jenkins == true }}
+    uses: Capital-Markets/PCS-JTestReusable/.github/workflows/trigger-jenkins2.yml@main
+    with:
+      authentication-clientid: ${{ inputs.authentication-clientid }}
+      
+  
+    secrets: inherit
+
+
+
+  #  - name: Trigger Jenkins Job for Deployment
+  #    shell: pwsh 
+  #    if: ${{ inputs.trigger_jenkins == true }}
+  #    run: |
+  #      Write-Host "Triggering Jenkins deployment job..."
+  #      # Add your Jenkins trigger logic here

@@ -1,0 +1,55 @@
+
+name: Restore and Build .Net packages
+on:
+  workflow_call:
+    inputs:
+      config-path:
+        required: true
+        type: string
+  pull_request:
+    branches: [ "master" ]
+permissions:
+  contents: read
+  issues: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  build:
+    runs-on: windows-latest-8-32
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0  
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: '8.0.x'
+
+    - name: Setup MSBuild
+      uses: microsoft/setup-msbuild@v2
+    
+    - name: Cache NuGet packages 
+      uses: actions/cache@v4 
+      with: 
+        path: |
+           C:\Users\runneradmin\.nuget\packages
+           C:\Programs Files\dotnet\library-packs
+        key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}-${{ hashFiles('**/*.sln') }} 
+        restore-keys: | 
+          ${{ runner.os }}-nuget-
+     
+    - name: Update .NET source
+      run: dotnet nuget update source Artifactory --username ${{ secrets.ARTIFACTORY_USER }} --password ${{ secrets.ARTIFACTORY_PASSWORD }} --configfile ${{ github.workspace }}/nuget.config
+
+    - name: .NET Restore
+      run: dotnet restore ${{ secrets.SOLUTION_FILE}} --configfile ${{ github.workspace }}/nuget.config
+      #PCS-ATM.sln --configfile ${{ github.workspace }}/nuget.config
+
+    - name: Build solution
+      run:  dotnet build ${{ secrets.BUILD_FILE}}
+      #./PCS.ActiveTemplate.Executor.Consumers.Host/PCS.ActiveTemplate.Executor.Consumers.Host.csproj --runtime win-x86
+
+    #- name: Run Unit Tests
+    #  run: dotnet test .\PCS.ActiveTemplate.Executor.UnitTests\PCS.ActiveTemplate.Executor.UnitTests.csproj

@@ -1,0 +1,112 @@
+name: Build Docker Container and publish to Artifactory
+on:
+  workflow_call:
+  
+  pull_request:
+   branches: ["main"]
+   types: [closed]
+permissions:
+  contents: read
+  issues: read
+  checks: write
+  pull-requests: write
+  
+env:
+  IMAGE_NAME: inv_accounting_at_executor
+  ARTIFACTORY_DOCKER_REGISTRY: investran-docker-snapshot-local.docker.fis.dev
+  ARTIFACTORY_BASE_URL: https://artifactory.fis.dev/artifactory/investran-docker-snapshot-local
+  SkipAssemblyVersionUpdate: 'false'
+  SkipAssemblyVersionProcessing: 'false'
+  SetBuildVariablesOnly: 'false'
+  DirectoryBuildtargetsPath: ${{ github.workspace }}\CI-ACC-ATExecutor.Directory.Build.targets
+  BuildNumber: ${{ github.run_number }}
+  ProductVersion: ''
+  Branch: ${{ github.ref_name }}
+  AssemblyFile: ${{ github.workspace }}\ATExecutor.Service.AssemblyInfo.cs
+    
+jobs:
+  build:
+    #if: github.event.pull_request.merged == true
+    runs-on: windows-2022-8-32
+    steps:
+    - name: Checkout Source
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Log in to JFrog Artifactory
+      uses: docker/login-action@v3
+      with:
+        registry: ${{ env.ARTIFACTORY_DOCKER_REGISTRY }}
+        username: ${{ secrets.ARTIFACTORY_USER }}
+        password: ${{ secrets.ARTIFACTORY_PASSWORD }}
+        
+    - name: Update Assembly Properties
+      shell: pwsh
+      run: |
+        & "${{ github.workspace }}\UpdateDockerImageProperties.ps1" `
+          -DirectoryBuildtargetsPath "$env:DirectoryBuildtargetsPath" `
+          -BuildNumber "$env:BuildNumber" `
+          -ProductVersion "$env:ProductVersion" `
+          -Branch "$env:Branch" `
+          -ProductName "$env:ProductName" `
+          -TFExe "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\Common7\IDE\CommonExtensions\Microsoft\TeamFoundation\Team Explorer\TF.exe" `
+          -AssemblyFile "$env:AssemblyFile" `
+          -SkipAssemblyVersionUpdate:([bool]::Parse($env:SkipAssemblyVersionUpdate)) `
+          -SkipAssemblyVersionProcessing:([bool]::Parse($env:SkipAssemblyVersionProcessing)) `
+          -SetBuildVariablesOnly:([bool]::Parse($env:SetBuildVariablesOnly))
+     
+    - name: Print IMAGE_VERSION
+      run: echo "Docker image version is ${{ env.IMAGE_VERSION }}"
+    
+    - name: Update .NET source
+      run: dotnet nuget update source Artifactory --username ${{ secrets.ARTIFACTORY_USER }} --password ${{ secrets.ARTIFACTORY_PASSWORD }} --configfile ${{ github.workspace }}/nuget.config
+
+    - name: .NET Restore
+      run: dotnet restore PCS-ATM.sln --configfile ${{ github.workspace }}/nuget.config
+    
+    - name: Build .NET project to build_output folder
+      run: dotnet build PCS.ActiveTemplate.Executor.Consumers.Host/PCS.ActiveTemplate.Executor.Consumers.Host.csproj -c Release -o build_output
+
+    - name: Prepare Dockerfile
+      run: |
+       New-Item -ItemType Directory -Path C:\output -Force
+       Copy-Item -Path "PCS.ActiveTemplate.Executor.Consumers.Host/Docker/Dockerfile" -Destination "C:\output\Dockerfile"
+       dir C:\output
+
+    - name: Copy build output to app folder
+      run: | 
+        New-Item -ItemType Directory -Path C:\output\app -Force
+        Copy-Item -Path "build_output/*" -Destination "C:\output\app" -Recurse
+        dir C:\output\app 
+
+    - name: Copy VC++7.1 to output folder
+      run: | 
+        New-Item -ItemType Directory -Path C:\output\VC++7.1 -Force
+        Copy-Item -Path "Assemblies\VC++7.1\*" -Destination "C:\output\VC++7.1" -Recurse
+        dir C:\output\VC++7.1
+
+    - name: Build Docker image
+      run: |
+        docker build `
+          --isolation=process `
+          -t ${{ env.ARTIFACTORY_DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_VERSION }} `
+          -f C:\output\Dockerfile C:\output
+
+    - name: Push Docker image
+      run: | 
+        docker push ${{ env.ARTIFACTORY_DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_VERSION }}
+        
+    - name: Save image info
+      run: |
+        New-Item -ItemType Directory -Path C:\output -Force
+        echo "IMAGE_NAME=${{ env.IMAGE_NAME }}" 
+        echo "IMAGE_VERSION=${{ env.IMAGE_VERSION }}" 
+        echo "ARTIFACTORY_DOCKER_REGISTRY=${{ env.ARTIFACTORY_DOCKER_REGISTRY }}"
+        $imageName= "${{ env.ARTIFACTORY_DOCKER_REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.IMAGE_VERSION }}"
+        echo "${{ env.IMAGE_NAME }}=$imageName" >> C:\output\image_info.txt
+
+    #- name: Upload image info as artifact
+    #  shell: pwsh
+    #  run: |
+    #    curl -u "${{ secrets.ARTIFACTORY_USER }}:${{ secrets.ARTIFACTORY_PASSWORD }}" -T C:\output\image_info.txt "${{ env.ARTIFACTORY_BASE_URL }}/${{ env.IMAGE_NAME }}/image_info.txt"

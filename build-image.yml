@@ -1,0 +1,70 @@
+# This workflow will build a .NET project
+# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-net
+name: Build .Net packages
+
+on:
+  workflow_call:
+    #inputs:
+    #  example_input:
+    #  description: 'Manual trigger'
+    #  required: true
+    #  default: 'default value'
+    inputs:
+      config-path:
+        required: true
+        type: string
+    secrets:
+      token:
+        required: false
+permissions:
+  contents: read
+  issues: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  build:
+    runs-on: windows-latest-8-32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # This will use the latest revision of .Net 8
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '8.0.x'
+      - name: Cache .NET packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            C:\Users\runneradmin\.nuget\packages
+            C:\Programs Files\dotnet\library-packs
+          key: ${{ runner.os }}-dotnet-${{ hashFiles('**/*.csproj') }}-${{ hashFiles('**/*.sln') }}
+          restore-keys: |
+            ${{ runner.os }}-dotnet-
+      # Restore dependencies
+      #- name: Restore dependencies
+      #  run: dotnet restore
+      # Update .NET source
+      - name: Update .NET source
+        run: dotnet nuget update source Artifactory --username ${{ secrets.ARTIFACTORY_USER }} --password ${{ secrets.ARTIFACTORY_PASSWORD }} --configfile ${{ github.workspace }}/nuget.config
+      # Build the project
+      #- name: Build
+        #run: dotnet build --no-restore
+      - name: .NET Restore
+        run: dotnet restore ${{ secrets.SOLUTION_FILE}} --configfile ${{ github.workspace }}/nuget.config
+      - name: Build solution
+        run:  dotnet build ${{ secrets.BUILD_FILE}}
+      # Run any detected unit tests
+      #- name: Test
+        #run: dotnet test --no-build --verbosity normal
+        #run: dotnet test --no-build --ignore-exit-code 2
+      # Pack the project
+      
+      #- name: Pack
+      #  run: dotnet pack --no-build -c Release -o out
+      #- name: .NET Restore
+      #  run: dotnet restore PCS-ATM.sln --configfile ${{ github.workspace }}/nuget.config
+      #- name: Build solution
+      #  run: dotnet build PCS-ATM.sln --configuration Release

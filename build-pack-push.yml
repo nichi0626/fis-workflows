@@ -1,0 +1,92 @@
+# This workflow will build a .NET project
+# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-net
+name: Pack and Push .Net packages to FIS Artifactory 
+
+on:
+  workflow_call:
+  #pull_request_review:
+  #  branches: [ "master" ]
+  #  types: [ submitted ]
+
+permissions:
+  contents: read
+  issues: read
+  checks: write
+  pull-requests: write
+
+jobs:
+  build_and_push:
+    runs-on: windows-latest-8-32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  
+          
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v1
+      #- name: Setup NuGet
+      #  uses: NuGet/setup-nuget@v1.0.5       
+      
+      - name: Cache NuGet packages 
+        uses: actions/cache@v3 
+        with: 
+          path: |
+             C:\Users\runneradmin\.nuget\packages
+             C:\Programs Files\dotnet\library-packs
+              
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj') }}-${{ hashFiles('**/*.sln') }} 
+          restore-keys: | 
+            ${{ runner.os }}-nuget-
+      
+      - name: List files in Nuget folder
+        run: |
+              echo "Files in Nuget folder:"
+              dir Nuget\
+      - name: Check if files in Nuget folder have changed
+        shell: pwsh
+        run: |
+              $COMMIT_SHA = "${{ github.sha }}"
+              Write-Output "Checking changes for commit: $COMMIT_SHA"
+              
+              Write-Output "Git configuration:"
+              git config --list
+              
+              Write-Output "Current branch:"
+              git branch --show-current
+              
+              $UPDATED_FILES = git diff-tree --no-commit-id --name-only -r $COMMIT_SHA -- Nuget/
+              
+              if ([string]::IsNullOrWhiteSpace($UPDATED_FILES)) {
+                Write-Output "No changes detected in the Nuget folder."
+              } else {
+                Write-Output "Files changed in the Nuget folder:"
+                Write-Output $UPDATED_FILES
+              }
+      
+      - name: Nuget SetApiKey
+        run: nuget setapikey ${{ secrets.ARTIFACTORY_USER }}:${{ secrets.ARTIFACTORY_PASSWORD }} -Source ${{ vars.ARTIFACTORY_PUSH_PATH }}
+    
+      - name:  Pack and Push .nuspec files updated
+        continue-on-error: true
+        run: |
+          $FolderPath = "Nuget\"
+          $UpdatedFiles = git diff-tree --no-commit-id --name-only -r ${{ github.sha }} -- "$FolderPath"
+          # Convert the output to an array
+          $UpdatedFilesArray = $UpdatedFiles -split "`n"
+          # Print the Nuget files updated on current commit
+          Write-Output "Updated files: $UpdatedFilesArray"
+          # Set the output
+          echo "files=$($UpdatedFilesArray -join ',')" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          foreach ($file in $UpdatedFilesArray) {
+              Write-Output "Updated file: $file"
+              Write-Output "Processing $file"
+            try {
+              nuget pack "$file" -ConfigFile C:\a\PCS-WebAuthentication\PCS-WebAuthentication/nuget.config -OutputDirectory ${{ github.workspace }}\out
+              
+            }
+            catch {
+              Write-Output "Failed to process $file"
+            }
+          }
+        shell: pwsh
+  #nuget push ${{ github.workspace }}\out\* -Source ${{ vars.ARTIFACTORY_PUSH_PATH }}

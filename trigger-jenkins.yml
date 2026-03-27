@@ -1,0 +1,56 @@
+name: Trigger Jenkins
+on:
+  workflow_call:
+  push:
+    branches: [main, build]
+  #pull_request:
+  #  branches: [main]
+  #  types: [closed]
+
+permissions:
+  contents: write
+  issues: read
+  checks: write
+  pull-requests: write
+
+env:
+  IMAGE_NAME: inv_accounting_at_executor
+  ARTIFACTORY_DOCKER_REGISTRY: investran-docker-snapshot-local.docker.fis.dev
+  ARTIFACTORY_BASE_URL: https://artifactory.fis.dev/artifactory/investran-docker-snapshot-local
+  SkipAssemblyVersionUpdate: 'false'
+  SkipAssemblyVersionProcessing: 'false'
+  SetBuildVariablesOnly: 'false'
+  DirectoryBuildtargetsPath: ${{ github.workspace }}\CI-ACC-ATExecutor.Directory.Build.targets
+  BuildNumber: ${{ github.run_number }}
+  ProductVersion: ''
+  Branch: ${{ github.ref_name }}
+  AssemblyFile: ${{ github.workspace }}\ATExecutor.Service.AssemblyInfo.cs
+
+jobs:
+  trigger-jenkins:
+    runs-on: windows-2022-8-32
+    steps:
+      - name: Trigger Jenkins Job with crumb
+        if: github.ref_name == 'main'
+        shell: pwsh
+        env:
+          JENKINS_USER: ${{ secrets.JENKINS_SVC_USERNAME }}
+          JENKINS_JOB_TOKEN: ${{ secrets.JENKINS_SVC_TOKEN }}
+        run: |
+          $jenkinsRoot = 'https://jenkins.fis.dev/'
+          $remoteJenkins = 'https://jenkins.fis.dev/cap/job/PCS/job/AKS/'
+          $jobName = 'pcs-deploy-aks-acc-at-executor'
+          $authToken = $env:JENKINS_JOB_TOKEN
+          $pair = "$($env:JENKINS_USER):$authToken"
+          $base64Auth = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($pair))
+          $headers = @{ Authorization = "Basic $base64Auth" }
+          $crumbResponse = Invoke-RestMethod -Uri "${jenkinsRoot}crumbIssuer/api/json" -Headers $headers
+          $crumb = $crumbResponse.crumb
+          $triggerUrl = "${remoteJenkins}job/${jobName}/buildWithParameters?token=$authToken" +
+                        "&DeployEnv_Name=DEV" +
+                        "&use_manifestfile=true" +
+                        "&ArtifactoryServer=https://artifactory.fis.dev/artifactory/" +
+                        "&EnvironmentRegion=US"
+          $maskedTriggerUrl = $triggerUrl -replace $authToken, '***'
+          Write-Host "Trigger URL: $maskedTriggerUrl"
+          Invoke-RestMethod -Uri $triggerUrl -Headers @{ "Jenkins-Crumb" = $crumb; Authorization = "Basic $base64Auth" } -Method Post

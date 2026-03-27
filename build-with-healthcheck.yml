@@ -1,0 +1,337 @@
+name: Reusable Build and Health Check
+
+on:
+  workflow_call:
+    inputs:
+      artifactory-docker-registry:
+        required: true
+        type: string
+      image-name:
+        required: true
+        type: string
+      dockerfile-path:
+        required: true
+        type: string
+      docker-file-base-image:
+        required: true
+        type: string
+      image-version:
+        required: true
+        type: string
+      image-tag:
+        required: false
+        type: string
+        default: 'latest'
+      project-path:
+        required: false
+        type: string
+        description: 'Path to the main project file (.csproj). If not provided, will auto-detect based on repo name'
+      solution-file:
+        required: false
+        type: string
+        description: 'Path to the solution file (.sln). If not provided, will auto-detect based on repo name'
+    secrets:
+      ARTIFACTORY_USER:
+        required: true
+      ARTIFACTORY_PASSWORD:
+        required: true
+      DATABASE_USERNAME:
+        required: true
+      DATABASE_PASSWORD:
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest-64-256
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Configure NuGet Authentication
+        run: |
+          echo "Configuring NuGet sources..."
+          # Add authenticated source if credentials are available
+          if [ -n "${{ secrets.ARTIFACTORY_USER }}" ] && [ -n "${{ secrets.ARTIFACTORY_PASSWORD }}" ]; then
+            dotnet nuget update source Artifactory \
+              --username "${{ secrets.ARTIFACTORY_USER }}" \
+              --password "${{ secrets.ARTIFACTORY_PASSWORD }}" \
+              --store-password-in-clear-text \
+              --configfile nuget.config
+          else
+            echo "Warning: Artifactory credentials not configured. Using existing nuget.config"
+          fi
+
+      - name: Restore dependencies
+        run: |
+          PROJECT_PATH="${{ inputs.project-path }}"
+          SOLUTION_FILE="${{ inputs.solution-file }}"
+          
+          if [ ! -z "${PROJECT_PATH}" ]; then
+            echo "Using provided project path: ${PROJECT_PATH}"
+            dotnet restore "${PROJECT_PATH}"
+          elif [ ! -z "${SOLUTION_FILE}" ]; then
+            echo "Using provided solution file: ${SOLUTION_FILE}"
+            dotnet restore "${SOLUTION_FILE}"
+          else
+            REPO_NAME="${{ github.event.repository.name }}"
+            FOLDER_NAME="${REPO_NAME//-/.}"
+            echo "Auto-detecting project path: ${FOLDER_NAME}/${FOLDER_NAME}.csproj"
+            dotnet restore "${FOLDER_NAME}/${FOLDER_NAME}.csproj"
+          fi
+
+      - name: Build application
+        run: |
+          PROJECT_PATH="${{ inputs.project-path }}"
+          SOLUTION_FILE="${{ inputs.solution-file }}"
+          
+          if [ ! -z "${PROJECT_PATH}" ]; then
+            echo "Building project: ${PROJECT_PATH}"
+            dotnet build "${PROJECT_PATH}" -c Release --no-restore
+          elif [ ! -z "${SOLUTION_FILE}" ]; then
+            echo "Building solution: ${SOLUTION_FILE}"
+            dotnet build "${SOLUTION_FILE}" -c Release --no-restore
+          else
+            REPO_NAME="${{ github.event.repository.name }}"
+            FOLDER_NAME="${REPO_NAME//-/.}"
+            echo "Building auto-detected project: ${FOLDER_NAME}/${FOLDER_NAME}.csproj"
+            dotnet build "${FOLDER_NAME}/${FOLDER_NAME}.csproj" -c Release --no-restore
+          fi
+
+      - name: Publish application
+        run: |
+          echo "Publishing application..."
+          PROJECT_PATH="${{ inputs.project-path }}"
+          SOLUTION_FILE="${{ inputs.solution-file }}"
+          
+          if [ ! -z "${PROJECT_PATH}" ]; then
+            echo "Publishing project: ${PROJECT_PATH}"
+            dotnet publish "${PROJECT_PATH}" -c Release -o publish
+          elif [ ! -z "${SOLUTION_FILE}" ]; then
+            echo "Publishing solution: ${SOLUTION_FILE}"
+            dotnet publish "${SOLUTION_FILE}" -c Release -o publish
+          else
+            REPO_NAME="${{ github.event.repository.name }}"
+            FOLDER_NAME="${REPO_NAME//-/.}"
+            echo "Publishing auto-detected project: ${FOLDER_NAME}/${FOLDER_NAME}.csproj"
+            dotnet publish "${FOLDER_NAME}/${FOLDER_NAME}.csproj" -c Release -o publish
+          fi
+          echo "✅ Application published successfully"
+
+      - name: Prepare Docker build context
+        run: |
+          echo "Copying configuration files and data..."
+          
+          PROJECT_PATH="${{ inputs.project-path }}"
+          
+          # Determine the source folder
+          if [ ! -z "${PROJECT_PATH}" ]; then
+            SOURCE_FOLDER=$(dirname "${PROJECT_PATH}")
+          else
+            REPO_NAME="${{ github.event.repository.name }}"
+            SOURCE_FOLDER="${REPO_NAME//-/.}"
+          fi
+          
+          echo "Source folder: ${SOURCE_FOLDER}"
+          
+          # Copy files if they exist
+          [ -f "${SOURCE_FOLDER}/appsettings.json" ] && cp "${SOURCE_FOLDER}/appsettings.json" publish/ && echo "✅ Copied appsettings.json"
+          [ -f "${SOURCE_FOLDER}/appsettings.Production.json" ] && cp "${SOURCE_FOLDER}/appsettings.Production.json" publish/ && echo "✅ Copied appsettings.Production.json"
+          [ -f "${SOURCE_FOLDER}/nlog.config" ] && cp "${SOURCE_FOLDER}/nlog.config" publish/ && echo "✅ Copied nlog.config"
+          [ -d "${SOURCE_FOLDER}/Data" ] && cp -r "${SOURCE_FOLDER}/Data" publish/ && echo "✅ Copied Data folder"
+          
+          echo "✅ Configuration files copied (if present)"
+
+      - name: Login to Artifactory Docker Registry
+        run: |
+          echo "Logging in to Artifactory Docker Registry..."
+          echo "${{ secrets.ARTIFACTORY_PASSWORD }}" | docker login ${{ inputs.artifactory-docker-registry }} -u "${{ secrets.ARTIFACTORY_USER }}" --password-stdin
+          echo "✅ Docker login successful"
+
+      - name: Login to Artifactory Docker Registry
+        run: |
+          echo "Logging in to Artifactory Docker Registry..."
+          echo "${{ secrets.ARTIFACTORY_PASSWORD }}" | docker login ${{ inputs.artifactory-docker-registry }} -u "${{ secrets.ARTIFACTORY_USER }}" --password-stdin
+          echo "✅ Docker login successful"
+
+      - name: Build Docker image
+        run: |
+          echo "Building Docker image..."
+          REPO_NAME="${{ github.event.repository.name }}"
+          FOLDER_NAME="${REPO_NAME//-/.}"
+          IMAGE_NAME=$(echo "${REPO_NAME}" | tr '[:upper:]' '[:lower:]' | tr '.' '-')
+          docker build -t "${IMAGE_NAME}:test" -f "${{ inputs.dockerfile-path }}${{ inputs.docker-file-base-image }}" ./publish
+          echo "✅ Docker image built successfully"
+
+      - name: Start Docker Compose
+        env:
+          DATABASE_USERNAME: ${{ secrets.DATABASE_USERNAME }}
+          DATABASE_PASSWORD: ${{ secrets.DATABASE_PASSWORD }}
+        run: |
+          echo "Starting Docker Compose environment..."
+          REPO_NAME="${{ github.event.repository.name }}"
+          IMAGE_NAME=$(echo "${REPO_NAME}" | tr '[:upper:]' '[:lower:]' | tr '.' '-')
+          export IMAGE_NAME
+          export DATABASE_USERNAME="${{ secrets.DATABASE_USERNAME }}"
+          export DATABASE_PASSWORD="${{ secrets.DATABASE_PASSWORD }}"
+          echo "Using IMAGE_NAME: ${IMAGE_NAME}"
+          echo "DATABASE_USERNAME is set: $([ ! -z "${DATABASE_USERNAME}" ] && echo 'YES' || echo 'NO')"
+          echo "DATABASE_PASSWORD is set: $([ ! -z "${DATABASE_PASSWORD}" ] && echo 'YES' || echo 'NO')"
+          docker compose up -d
+          echo "✅ Docker Compose started in detached mode"
+
+      - name: Wait for service to be ready
+        run: |
+          echo "Waiting for service to start..."
+          sleep 15
+          echo "Checking if container is running..."
+          docker compose ps
+          echo ""
+          echo "=== Initial Container Logs ==="
+          docker compose logs --tail=50
+          echo "============================="
+
+      - name: Health Check - Test /health endpoint
+        id: health_check
+        run: |
+          echo "Testing health endpoint..."
+          MAX_ATTEMPTS=10
+          ATTEMPT=1
+          
+          while [ $ATTEMPT -le $MAX_ATTEMPTS ]; do
+            echo "Attempt $ATTEMPT of $MAX_ATTEMPTS..."
+            
+            HTTP_CODE=$(curl -s -o /tmp/health_response.json -w "%{http_code}" http://localhost:6124/health || echo "000")
+            
+            if [ "$HTTP_CODE" = "200" ]; then
+              echo "✅ Health check passed! HTTP Status: $HTTP_CODE"
+              echo ""
+              echo "=== Health Check Response ==="
+              cat /tmp/health_response.json | jq '.' || cat /tmp/health_response.json
+              echo ""
+              
+              # Check if OverallStatus is Healthy
+              status=$(cat /tmp/health_response.json | jq -r '.OverallStatus' 2>/dev/null || echo "unknown")
+              if [ "$status" = "Healthy" ]; then
+                echo "✅ OverallStatus is Healthy"
+                echo "==========================="
+                echo ""
+                echo "status=healthy" >> $GITHUB_OUTPUT
+                exit 0
+              else
+                echo "⚠️ OverallStatus is not Healthy: $status"
+                echo "status=unhealthy" >> $GITHUB_OUTPUT
+                exit 1
+              fi
+            else
+              echo "⚠️ Health check attempt $ATTEMPT failed. HTTP Status: $HTTP_CODE"
+              if [ -f /tmp/health_response.json ]; then
+                echo "Response body:"
+                cat /tmp/health_response.json
+              fi
+              
+              if [ $ATTEMPT -eq $MAX_ATTEMPTS ]; then
+                echo ""
+                echo "❌ Health check failed after $MAX_ATTEMPTS attempts"
+                echo "status=unhealthy" >> $GITHUB_OUTPUT
+                exit 1
+              fi
+              
+              echo "Waiting 3 seconds before retry..."
+              sleep 3
+            fi
+            
+            ATTEMPT=$((ATTEMPT + 1))
+          done
+
+      - name: Show Docker logs on failure
+        if: failure()
+        run: |
+          echo "=== Docker Compose Logs ==="
+          REPO_NAME="${{ github.event.repository.name }}"
+          export IMAGE_NAME=$(echo "${REPO_NAME}" | tr '[:upper:]' '[:lower:]' | tr '.' '-')
+          export DATABASE_USERNAME="${{ secrets.DATABASE_USERNAME }}"
+          export DATABASE_PASSWORD="${{ secrets.DATABASE_PASSWORD }}"
+          docker compose logs --tail=100
+          echo "==========================="
+
+      - name: Display service information
+        if: always()
+        run: |
+          echo ""
+          echo "=== Container Status ==="
+          docker compose ps
+          echo ""
+          echo "=== Recent Logs ==="
+          docker compose logs --tail=30
+          echo ""
+          echo "ℹ️ Service is running at http://localhost:5124"
+          echo "ℹ️ Health endpoint: http://localhost:6124/health"
+          echo ""
+
+      - name: Prepare production Docker build context
+        if: steps.health_check.outputs.status == 'healthy'
+        run: |
+          echo "Preparing production build context..."
+          mkdir -p output app
+          cp -r ${{ inputs.dockerfile-path }}/${{ inputs.docker-file-base-image }} ./output/
+          cp -r ${{ inputs.dockerfile-path }}/* ./app/
+          echo "✅ Production build context prepared"
+
+      - name: Build production Docker image
+        if: steps.health_check.outputs.status == 'healthy'
+        run: |
+          pwd
+          docker build \
+          ${{ inputs.image-version && format('--build-arg IMAGE_VERSION={0}', inputs.image-version) || '' }} \
+          -t ${{ inputs.artifactory-docker-registry }}/${{ inputs.image-name }}:${{ inputs.image-tag }} -f ./output/${{ inputs.docker-file-base-image }} ./app
+          echo "✅ Production Docker image built successfully"
+
+      - name: Push Docker image to Artifactory
+        if: steps.health_check.outputs.status == 'healthy'
+        run: |
+          echo "Pushing Docker image to Artifactory..."
+          docker push ${{ inputs.artifactory-docker-registry }}/${{ inputs.image-name }}:${{ inputs.image-tag }}
+          echo "✅ Docker image pushed successfully"
+
+      - name: Cleanup - Stop Docker Compose
+        if: always()
+        run: |
+          echo "Stopping Docker Compose..."
+          REPO_NAME="${{ github.event.repository.name }}"
+          export IMAGE_NAME=$(echo "${REPO_NAME}" | tr '[:upper:]' '[:lower:]' | tr '.' '-')
+          export DATABASE_USERNAME="${{ secrets.DATABASE_USERNAME }}"
+          export DATABASE_PASSWORD="${{ secrets.DATABASE_PASSWORD }}"
+          docker compose down
+          echo "✅ Cleanup completed"
+
+      - name: Upload health check response
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: health-check-response
+          path: /tmp/health_response.json
+
+      - name: Final Status
+        if: always()
+        run: |
+          if [ "${{ steps.health_check.outputs.status }}" = "healthy" ]; then
+            echo "🎉 Workflow completed successfully!"
+            echo "✅ Application built and published"
+            echo "✅ Docker image built"
+            echo "✅ Service started"
+            echo "✅ Health check passed"
+          else
+            echo "❌ Workflow failed - Health check did not pass"
+            exit 1
+          fi

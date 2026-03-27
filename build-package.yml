@@ -1,0 +1,100 @@
+# This workflow will build a .NET project and upload to artifactory as a NuGet package.
+name: Build and create Nuget package
+
+on:
+  workflow_call:
+    
+    inputs:
+      image-version: 
+        required: false
+        type: string
+      image-name:
+        required: false
+        type: string
+      ARTIFACTORY_BASE_URL:
+        type: string
+        required: false
+        default: https://artifactory.fis.dev/artifactory/investran-docker-snapshot-local
+
+env:
+  IMAGE_NAME: ${{ inputs.image-name }}
+  IMAGE_VERSION: ${{ inputs.image-version }}
+  #REDHAT_UBI_VERSION: ${{ inputs.redhat-ubi-version }}
+  ARTIFACTORY_BASE_URL: https://artifactory.fis.dev/artifactory/investran-docker-snapshot-local
+
+jobs:
+  build:
+    runs-on: windows-latest-8-32
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Set up JFrog CLI for Artifactory
+      - name: Set up and configure JFrog CLI
+        uses: jfrog/setup-jfrog-cli@v4
+        with:
+          version: 'latest' # Specify the JFrog CLI version
+      #- name: Configure JFrog CLI
+      
+    
+      # Configure JFrog Artifactory
+      - name: Configure Artifactory
+        env:
+          JF_URL: ${{ secrets.ARTIFACTORY_BASE_URL }}
+          JF_USER: ${{ secrets.ARTIFACTORY_USER }}
+          JF_ACCESS_TOKEN: ${{ secrets.ARTIFACTORY_TOKEN }}
+        run: |
+          jfrog config add artifactory-server --url ${{ env.JF_URL }} --user ${{ env.JF_USER }} --password ${{ secrets.ARTIFACTORY_PASSWORD }}
+
+      # This will use the latest revision of .Net 8
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Cache .NET packages
+        uses: actions/cache@v3
+        with:
+          path: |
+            C:\Users\runneradmin\.nuget\packages
+            C:\Programs Files\dotnet\library-packs
+          key: ${{ runner.os }}-dotnet-${{ hashFiles('**/*.csproj') }}-${{ hashFiles('**/*.sln') }}
+          restore-keys: |
+            ${{ runner.os }}-dotnet-
+      # Restore dependencies
+      #- name: Restore dependencies
+      #  run: dotnet restore
+      # Update .NET source
+      - name: Update .NET source
+        run: nuget sources update -Name Artifactory -UserName ${{ secrets.ARTIFACTORY_USER }} -Password ${{ secrets.ARTIFACTORY_PASSWORD }} -ConfigFile ${{ github.workspace }}/nuget.config
+      # Build the project
+      #- name: Build
+        #run: dotnet build --no-restore
+      - name: .NET Restore
+        run: dotnet restore ${{ secrets.SOLUTION_FILE}} --configfile ${{ github.workspace }}/nuget.config
+      - name: print project name
+        run: | 
+          echo "Building project: ${{ vars.BUILD_FILE }}"
+      - name: Build solution
+        run:  dotnet build ${{ vars.SOLUTION_FILE }} --configuration Release
+
+      # Run any detected unit tests
+      #- name: Test
+      #  run: dotnet test ${{ vars.SOLUTION_FILE }} --no-build --verbosity normal
+       
+      # Pack the project
+      - name: Pack
+        run: dotnet pack ${{ vars.BUILD_FILE }} --no-build -c Release -o ./out
+   
+        # Publish the package
+      - name: Publish package
+       
+        run: |
+          pwd
+          cd ./out
+          dir ./*.nupkg
+          echo "Pushing package to Artifactory"
+          jf rt upload "./*.nupkg" ${{ secrets.ARTIFACTORY_REPO }} 
+          echo "Package pushed successfully"  
+    
+    #jf rt upload "*.nupkg" "${{ env.ARTIFACTORY_BASE_URL }}/" --flat=true --build-name="${{ github.workflow }}" --build-number="${{ github.run_number }}"     
+    #dotnet nuget push *.nupkg --source ${{ vars.ARTIFACTORY_BASE_URL }} --api-key ${{ secrets.ARTIFACTORY_TOKEN }} --skip-duplicate
